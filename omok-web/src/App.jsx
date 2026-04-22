@@ -1,4 +1,5 @@
-﻿import { useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { io } from "socket.io-client";
 import "./App.css";
 import {
   BLACK,
@@ -25,11 +26,19 @@ function getResultMessage(winner) {
   return "무승부";
 }
 
-function getResultDetail(mode, winner) {
+function getResultDetail(mode, winner, myRole) {
   if (winner === 0) return "판이 가득 차서 무승부입니다.";
-  if (mode === "solo" && winner === BLACK) return "축하합니다! AI를 이겼습니다.";
-  if (mode === "solo" && winner === WHITE) return "AI가 승리했습니다. 다시 도전해보세요.";
-  return "게임이 종료되었습니다.";
+
+  if (mode === "solo") {
+    if (winner === BLACK) return "축하합니다! AI를 이겼습니다.";
+    return "AI가 승리했습니다. 다시 도전해보세요.";
+  }
+
+  if (myRole === "spectator") return "관전 중인 게임이 종료되었습니다.";
+
+  const myStone = myRole === "black" ? BLACK : WHITE;
+  if (winner === myStone) return "축하합니다! 승리했습니다.";
+  return "아쉽지만 패배했습니다. 다시 도전해보세요.";
 }
 
 function cloneBoardWithMove(board, row, col, player) {
@@ -41,6 +50,12 @@ function cloneBoardWithMove(board, row, col, player) {
   });
 }
 
+function getSocketUrl() {
+  if (import.meta.env.VITE_SOCKET_URL) return import.meta.env.VITE_SOCKET_URL;
+  if (typeof window === "undefined") return "http://localhost:3001";
+  return `${window.location.protocol}//${window.location.hostname}:3001`;
+}
+
 function App() {
   const [mode, setMode] = useState("menu");
   const [board, setBoard] = useState(createBoard);
@@ -49,6 +64,13 @@ function App() {
   const [lastMove, setLastMove] = useState(null);
   const [aiThinking, setAiThinking] = useState(false);
   const [statusText, setStatusText] = useState("");
+  const [roomCodeInput, setRoomCodeInput] = useState("room-1");
+  const [activeRoomCode, setActiveRoomCode] = useState("room-1");
+  const [myRole, setMyRole] = useState("spectator");
+  const [connectedPlayers, setConnectedPlayers] = useState(0);
+  const [isSocketConnected, setIsSocketConnected] = useState(false);
+
+  const socketRef = useRef(null);
 
   const gridIndices = useMemo(
     () => Array.from({ length: BOARD_SIZE }, (_, index) => index),
@@ -57,35 +79,121 @@ function App() {
 
   const isGameOver = winner !== null;
   const isSolo = mode === "solo";
+  const isMulti = mode === "multi";
+
+  useEffect(() => {
+    if (!isMulti) {
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      return undefined;
+    }
+
+    const socket = io(getSocketUrl(), {
+      transports: ["websocket"],
+      reconnection: true,
+    });
+    socketRef.current = socket;
+
+    socket.on("connect", () => {
+      setIsSocketConnected(true);
+      socket.emit("join_room", { roomId: activeRoomCode });
+      setStatusText("서버에 연결되었습니다.");
+    });
+
+    socket.on("disconnect", () => {
+      setIsSocketConnected(false);
+      setStatusText("서버 연결이 끊어졌습니다. 재연결 중...");
+    });
+
+    socket.on("joined_room", ({ role, roomId }) => {
+      setMyRole(role);
+      setActiveRoomCode(roomId);
+      if (role === "black") setStatusText("흑으로 입장했습니다.");
+      else if (role === "white") setStatusText("백으로 입장했습니다.");
+      else setStatusText("관전자 모드로 입장했습니다.");
+    });
+
+    socket.on("room_state", (payload) => {
+      setBoard(payload.board);
+      setCurrentPlayer(payload.currentPlayer);
+      setWinner(payload.winner);
+      setLastMove(payload.lastMove);
+      setConnectedPlayers(payload.connectedPlayers ?? 0);
+      setAiThinking(false);
+    });
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [activeRoomCode, isMulti]);
 
   const gameStateText = useMemo(() => {
     if (mode === "menu") return "모드를 선택하세요.";
+
+    if (isMulti) {
+      if (!isSocketConnected) return "서버 연결 중입니다...";
+      if (connectedPlayers < 2) return "상대 플레이어 접속 대기 중...";
+      if (isGameOver) return getResultMessage(winner);
+
+      const turnText = `현재 턴: ${getStoneLabel(currentPlayer)}`;
+      if (myRole === "spectator") return `${turnText} (관전자)`;
+
+      const myStone = myRole === "black" ? BLACK : WHITE;
+      return myStone === currentPlayer ? `${turnText} (내 차례)` : turnText;
+    }
+
     if (isGameOver) return getResultMessage(winner);
     if (aiThinking) return "AI가 생각 중입니다...";
     return `현재 턴: ${getStoneLabel(currentPlayer)}`;
-  }, [aiThinking, currentPlayer, isGameOver, mode, winner]);
+  }, [
+    aiThinking,
+    connectedPlayers,
+    currentPlayer,
+    isGameOver,
+    isMulti,
+    isSocketConnected,
+    mode,
+    myRole,
+    winner,
+  ]);
 
-  function resetGame(nextMode = mode) {
+  function resetSoloState() {
     setBoard(createBoard());
     setCurrentPlayer(BLACK);
     setWinner(null);
     setLastMove(null);
     setAiThinking(false);
-    setStatusText(
-      nextMode === "multi"
-        ? "같이하기는 현재 로컬 2인 임시 모드로 동작합니다."
-        : "",
-    );
+  }
+
+  function resetGame(nextMode = mode) {
+    if (nextMode === "multi") {
+      socketRef.current?.emit("request_rematch");
+      return;
+    }
+
+    resetSoloState();
+    setStatusText("");
   }
 
   function startSolo() {
     setMode("solo");
-    resetGame("solo");
+    resetSoloState();
+    setStatusText("");
   }
 
   function startMulti() {
+    const safeRoomCode = roomCodeInput.trim() || "room-1";
+    setActiveRoomCode(safeRoomCode);
     setMode("multi");
-    resetGame("multi");
+    setBoard(createBoard());
+    setCurrentPlayer(BLACK);
+    setWinner(null);
+    setLastMove(null);
+    setAiThinking(false);
+    setStatusText("서버 연결을 시작합니다...");
   }
 
   function applyMove(row, col, player, source = "user") {
@@ -148,19 +256,36 @@ function App() {
     }, 260);
   }
 
+  function canPlaceInMulti() {
+    if (!isSocketConnected) return false;
+    if (myRole === "spectator") return false;
+    if (connectedPlayers < 2) return false;
+
+    const myStone = myRole === "black" ? BLACK : WHITE;
+    return myStone === currentPlayer;
+  }
+
   function onPointClick(row, col) {
     if (mode === "menu") return;
     if (isGameOver || aiThinking) return;
     if (board[row][col] !== EMPTY) return;
-    if (isSolo && currentPlayer !== BLACK) return;
 
-    applyMove(row, col, currentPlayer);
+    if (isSolo) {
+      if (currentPlayer !== BLACK) return;
+      applyMove(row, col, currentPlayer);
+      return;
+    }
+
+    if (!canPlaceInMulti()) return;
+    socketRef.current?.emit("place_stone", { row, col });
   }
 
   function onBackToMenu() {
     setMode("menu");
-    resetGame("menu");
+    resetSoloState();
     setStatusText("");
+    setMyRole("spectator");
+    setConnectedPlayers(0);
   }
 
   return (
@@ -172,6 +297,24 @@ function App() {
         </p>
         <p className="status">{gameStateText}</p>
         {statusText ? <p className="sub-status">{statusText}</p> : null}
+
+        {mode === "menu" ? (
+          <div className="room-config">
+            <label htmlFor="room-code">룸 코드</label>
+            <input
+              id="room-code"
+              value={roomCodeInput}
+              onChange={(event) => setRoomCodeInput(event.target.value)}
+              placeholder="room-1"
+            />
+          </div>
+        ) : null}
+
+        {isMulti ? (
+          <p className="sub-status">
+            룸: {activeRoomCode} / 내 역할: {myRole === "black" ? "흑" : myRole === "white" ? "백" : "관전자"}
+          </p>
+        ) : null}
 
         <div className="actions">
           {mode === "menu" ? (
@@ -252,7 +395,7 @@ function App() {
             aria-label="게임 결과"
           >
             <h2>{getResultMessage(winner)}</h2>
-            <p>{getResultDetail(mode, winner)}</p>
+            <p>{getResultDetail(mode, winner, myRole)}</p>
             <div className="modal-actions">
               <button type="button" onClick={() => resetGame(mode)}>
                 새 게임

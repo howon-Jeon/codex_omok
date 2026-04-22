@@ -52,6 +52,34 @@
   color: #6b563b;
 }
 
+.room-config {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.room-config label {
+  font-size: 12px;
+  color: #4f402f;
+}
+
+.room-config input {
+  width: 100%;
+  border: 1px solid #bda98a;
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 13px;
+  background: #fff8ec;
+  color: #2e2214;
+}
+
+.room-config input:focus-visible {
+  outline: 2px solid #2f5d50;
+  outline-offset: 1px;
+}
+
 .actions {
   margin-top: 10px;
   display: flex;
